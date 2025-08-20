@@ -94,7 +94,7 @@ func (this InstancesByDc) Less(i, j int) bool {
 }
 
 // Constant strings for Group Replication information
-// See https://dev.mysql.com/doc/refman/8.0/en/replication-group-members-table.html for additional information.
+// See https://dev.mysql.com/doc/refman/5.7/en/replication-group-members-table.html for additional information.
 const (
 	// Group member roles
 	GroupReplicationMemberRolePrimary   = "PRIMARY"
@@ -759,13 +759,13 @@ func ReadTopologyInstanceBufferable(instanceKey *InstanceKey, bufferWrites bool,
 		instance.IsDetachedMaster = instance.MasterKey.IsDetached()
 	}
 
-	// Populate GR information for the instance in Oracle MySQL 8.0+ or Percona Server 8.0+. To do this we need to wait
+	// Populate GR information for the instance in Oracle MySQL 5.7+ or Percona Server 5.7+. To do this we need to wait
 	// for the Server UUID to be populated to be able to find this instance's information in
 	// performance_schema.replication_group_members by comparing UUIDs. We could instead resolve the MEMBER_HOST and
 	// MEMBER_PORT columns into an InstanceKey and compare those instead, but this could require external calls for
 	// name resolving, whereas comparing UUIDs does not.
 	serverUuidWaitGroup.Wait()
-	if (instance.IsOracleMySQL() || instance.IsPercona()) && !instance.IsSmallerMajorVersionByString("8.0") {
+	if (instance.IsOracleMySQL() || instance.IsPercona()) && !instance.IsSmallerMajorVersionByString("5.7") {
 		err = PopulateGroupReplicationInformation(instance, db)
 		if err != nil {
 			goto Cleanup
@@ -3419,20 +3419,27 @@ func FigureInstanceKey(instanceKey *InstanceKey, thisInstanceKey *InstanceKey) (
 func PopulateGroupReplicationInformation(instance *Instance, db *sql.DB) error {
 	// We exclude below hosts with state OFFLINE because they have joined no group yet, so there is no point in getting
 	// any group replication information from them
-	q := `
+	var memberRole string
+	if instance.IsMySQL57() {
+		memberRole = fmt.Sprintf("IF((SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.GLOBAL_STATUS WHERE VARIABLE_NAME = 'group_replication_primary_member')=MEMBER_ID, '%s', '%s') AS",
+			GroupReplicationMemberRolePrimary,
+			GroupReplicationMemberRoleSecondary,
+		)
+	}
+	q := fmt.Sprintf(`
 	SELECT
 		MEMBER_ID,
 		MEMBER_HOST,
 		MEMBER_PORT,
 		MEMBER_STATE,
-		MEMBER_ROLE,
+	 %s MEMBER_ROLE,
 		@@global.group_replication_group_name,
 		@@global.group_replication_single_primary_mode
 	FROM
 		performance_schema.replication_group_members
 	WHERE
 		MEMBER_STATE != 'OFFLINE'
-	`
+	`, memberRole)
 	rows, err := db.Query(q)
 	if err != nil {
 		_, grNotSupported := GroupReplicationNotSupportedErrors[err.(*mysql.MySQLError).Number]
